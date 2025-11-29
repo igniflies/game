@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Coin Collector Game</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+      background: #eaeaea;
+      margin: 0;
+      padding: 30px 0;
+    }
+    h1 {
+      margin: 0;
+      color: #222;
+      font-size: 32px;
+    }
+    #game {
+      border: 3px solid #333;
+      background: #fff;
+      display: block;
+      margin: 25px auto;
+    }
+    #status {
+      margin-top: 15px;
+      font-size: 20px;
+      color: #444;
+    }
+    #info {
+      margin: 10px 0;
+      font-size: 18px;
+    }
+    #scores {
+      margin: 10px 0;
+      font-size: 16px;
+    }
+    .score {
+      display: inline-block;
+      margin: 3px 10px;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-weight: bold;
+    }
+    #controls {
+      margin-top: 20px;
+      color: #777;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Coin Collector Game</h1>
+
+  <div id="status">Connecting...</div>
+
+  <canvas id="game" width="600" height="400"></canvas>
+
+  <div id="info">Time: <span id="timer">60</span>s</div>
+  <div id="scores"></div>
+
+  <div id="controls">Use Arrow Keys or WASD to move</div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const status = document.getElementById('status');
+    const timer = document.getElementById('timer');
+    const scoresDiv = document.getElementById('scores');
+
+    let myId = null;
+    let stateBuffer = [];
+    let gameRunning = false;
+
+    const INTERP_DELAY = 100;
+    const keys = {};
+
+    // Connect to server through WebSocket
+    const ws = new WebSocket('ws://' + location.host);
+
+    ws.onopen = () => {
+      status.textContent = 'Waiting for players...';
+    };
+
+    ws.onclose = () => {
+      status.textContent = 'Disconnected. Refresh to reconnect.';
+    };
+
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+
+      switch (data.type) {
+        case 'welcome':
+          myId = data.id;
+          status.textContent = 'You are Player ' + myId + '. Waiting for opponent...';
+          break;
+
+        case 'lobby':
+          status.textContent = data.count < 2
+            ? `Waiting for players ... (${data.count}/2)`
+            : 'Game starting soon!';
+          break;
+
+        case 'start':
+          gameRunning = true;
+          stateBuffer = [];
+          status.textContent = 'Game On!';
+          break;
+
+        case 'state':
+          stateBuffer.push({
+            time: Date.now(),
+            players: data.players,
+            coins: data.coins
+          });
+
+          if (stateBuffer.length > 10) stateBuffer.shift();
+          timer.textContent = data.time;
+          updateScores(data.players);
+          break;
+
+        case 'end':
+          gameRunning = false;
+          status.textContent = data.winner === myId
+            ? 'You Win!'
+            : `Game Over! Player ${data.winner} wins!`;
+          break;
+      }
+    };
+
+    // Sends input state to server
+    function sendInput() {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', keys }));
+      }
+    }
+
+    // Keypress listeners
+    document.addEventListener('keydown', (e) => handleKey(e, true));
+    document.addEventListener('keyup', (e) => handleKey(e, false));
+
+    function handleKey(e, pressed) {
+      const map = {
+        'ArrowUp': 'up', 'w': 'up',
+        'ArrowDown': 'down', 's': 'down',
+        'ArrowLeft': 'left', 'a': 'left',
+        'ArrowRight': 'right', 'd': 'right'
+      };
+
+      if (map[e.key] !== undefined) {
+        e.preventDefault();
+        keys[map[e.key]] = pressed;
+        sendInput();
+      }
+    }
+
+    // Scoreboard display
+    function updateScores(players) {
+      scoresDiv.innerHTML = '';
+      players.forEach(p => {
+        const el = document.createElement('span');
+        el.className = 'score';
+        el.style.background = p.color;
+        el.style.color = '#fff';
+        el.textContent = `Player ${p.id}${p.id === myId ? ' (You)' : ''}: ${p.score}`;
+        scoresDiv.appendChild(el);
+      });
+    }
+
+    // Linear interpolation helper
+    const lerp = (a, b, t) => a + (b - a) * t;
+
+    // Retrieve smooth game state between packets
+    function getInterpolatedState() {
+      if (stateBuffer.length < 2) return stateBuffer[stateBuffer.length - 1] || { players: [], coins: [] };
+
+      const now = Date.now() - INTERP_DELAY;
+
+      for (let i = 0; i < stateBuffer.length - 1; i++) {
+        const a = stateBuffer[i];
+        const b = stateBuffer[i + 1];
+
+        if (a.time <= now && b.time >= now) {
+          const t = (now - a.time) / (b.time - a.time);
+          return {
+            players: a.players.map(p => {
+              const p2 = b.players.find(n => n.id === p.id);
+              return p2 ? { ...p, x: lerp(p.x, p2.x, t), y: lerp(p.y, p2.y, t) } : p;
+            }),
+            coins: b.coins
+          };
+        }
+      }
+      return stateBuffer[stateBuffer.length - 1];
+    }
+
+    // Main render loop
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Light grid background
+      ctx.strokeStyle = '#ddd';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 40) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvas.height);
+        ctx.stroke();
+      }
+      for (let y = 0; y < canvas.height; y += 40) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(canvas.width, y);
+        ctx.stroke();
+      }
+
+      if (!gameRunning && stateBuffer.length === 0) {
+        requestAnimationFrame(draw);
+        return;
+      }
+
+      const state = getInterpolatedState();
+
+      // Draw coins
+      state.coins.forEach(coin => {
+        ctx.fillStyle = 'gold';
+        ctx.beginPath();
+        ctx.arc(coin.x, coin.y, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#bb8800';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#664400';
+        ctx.font = 'bold 12px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('$', coin.x, coin.y);
+      });
+
+      // Draw players
+      state.players.forEach(p => {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 15, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (p.id === myId) {
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = '#000';
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 14px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(p.id, p.x, p.y);
+      });
+
+      requestAnimationFrame(draw);
+    }
+
+    draw();
+  </script>
+</body>
+</html>
